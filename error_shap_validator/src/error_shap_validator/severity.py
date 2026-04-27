@@ -1,13 +1,14 @@
 """Severity scoring, root cause synthesis, and recommendation generation.
 
 The severity formula is deliberately weighted toward false-negative
-concentration. For fraud workloads a small cluster that hoovers up the bulk
-of missed fraud is the single most dangerous failure mode in the model and
-must outrank larger but more diffuse error clusters.
+concentration. For fraud workloads a small cluster that hoovers up the
+bulk of missed fraud is the single most dangerous failure mode in the
+model and must outrank larger but more diffuse error clusters.
 """
+
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from error_shap_validator.models import (
     ClusterFinding,
@@ -27,10 +28,25 @@ def compute_severity(
     portfolio_mean_error: float,
     has_classification: bool,
 ) -> float:
-    """Return a non-negative severity score.
+    """Return a non-negative severity score for a cluster.
 
-    For regression models the FN-concentration weight is redistributed across
-    error_ratio and bias_severity (since FN concentration is undefined).
+    For regression models the FN-concentration weight is redistributed
+    across ``error_ratio`` and ``bias_severity`` (since FN concentration is
+    undefined for regression).
+
+    Parameters
+    ----------
+    profile : ClusterProfile
+        Cluster summary statistics.
+    portfolio_mean_error : float
+        Portfolio-wide mean error.
+    has_classification : bool
+        True for classification problems.
+
+    Returns
+    -------
+    float
+        Non-negative severity score.
     """
     pme = max(portfolio_mean_error, 1e-9)
     error_ratio = profile.mean_error / pme
@@ -48,7 +64,6 @@ def compute_severity(
             + WEIGHT_FN * fn_concentration
         )
 
-    # Regression: redistribute FN weight evenly across error_ratio + bias.
     half = WEIGHT_FN / 2.0
     return (
         (WEIGHT_ERROR_RATIO + half) * error_ratio
@@ -59,7 +74,19 @@ def compute_severity(
 
 
 def rank_findings(findings: List[ClusterFinding]) -> List[ClusterFinding]:
-    """Assign 1-based ``severity_rank`` after sorting on ``severity_score`` desc."""
+    """Assign 1-based ``severity_rank`` after sorting by severity descending.
+
+    Parameters
+    ----------
+    findings : list of ClusterFinding
+        Findings to rank in place.
+
+    Returns
+    -------
+    list of ClusterFinding
+        Same list, sorted by ``severity_score`` descending with
+        ``severity_rank`` populated.
+    """
     findings.sort(key=lambda f: f.severity_score, reverse=True)
     for i, f in enumerate(findings, start=1):
         f.severity_rank = i
@@ -72,6 +99,24 @@ def generate_root_cause_summary(
     related_clusters: List[int],
     has_classification: bool,
 ) -> str:
+    """Build a human-readable narrative for one cluster.
+
+    Parameters
+    ----------
+    profile : ClusterProfile
+        Cluster summary statistics.
+    drivers : list of FeatureDiagnostic
+        Feature diagnostics for this cluster (``top_drivers``).
+    related_clusters : list of int
+        Other cluster ids whose SHAP signature is similar.
+    has_classification : bool
+        True for classification problems.
+
+    Returns
+    -------
+    str
+        Multi-sentence summary.
+    """
     parts: List[str] = []
     parts.append(
         f"Cluster {profile.cluster_id}: {profile.n_obs:,} obs "
@@ -81,7 +126,8 @@ def generate_root_cause_summary(
     )
     if has_classification:
         parts.append(
-            f"Confusion: TP={profile.true_positives}, FP={profile.false_positives}, "
+            f"Confusion: TP={profile.true_positives}, "
+            f"FP={profile.false_positives}, "
             f"FN={profile.false_negatives}, TN={profile.true_negatives} "
             f"(precision {profile.precision:.3f}, recall {profile.recall:.3f})."
         )
@@ -92,7 +138,8 @@ def generate_root_cause_summary(
             )
         if profile.positive_class_count > 0:
             parts.append(
-                f"Positive-class observations: {profile.positive_class_count:,} "
+                f"Positive-class observations: "
+                f"{profile.positive_class_count:,} "
                 f"({profile.positive_class_rate:.2%})."
             )
     bias_drivers = [d for d in drivers if abs(d.bias_contribution) > 0.3]
@@ -131,6 +178,26 @@ def generate_recommendation(
     related_clusters: List[int],
     has_classification: bool,
 ) -> str:
+    """Build a prioritised remediation recommendation.
+
+    Parameters
+    ----------
+    profile : ClusterProfile
+        Cluster summary statistics.
+    drivers : list of FeatureDiagnostic
+        Feature diagnostics for this cluster.
+    severity_score : float
+        Computed severity score, used to label priority.
+    related_clusters : list of int
+        Other cluster ids whose SHAP signature is similar.
+    has_classification : bool
+        True for classification problems.
+
+    Returns
+    -------
+    str
+        Recommendation text starting with a priority label.
+    """
     if severity_score > 1.0:
         priority = "HIGH"
     elif severity_score > 0.5:
@@ -178,8 +245,9 @@ def generate_recommendation(
         )
     if related_clusters:
         items.append(
-            f"Related to cluster(s) {', '.join(str(c) for c in related_clusters)} "
-            f"— a single specification change may resolve multiple zones."
+            "Related to cluster(s) "
+            f"{', '.join(str(c) for c in related_clusters)} — a single "
+            "specification change may resolve multiple zones."
         )
     if profile.pct_of_portfolio > 15.0:
         items.append(
@@ -200,6 +268,28 @@ def build_executive_summary(
     total_fn: int,
     total_fp: int,
 ) -> str:
+    """Compose the executive summary text for the validation report.
+
+    Parameters
+    ----------
+    findings : list of ClusterFinding
+        Severity-ranked findings.
+    total_obs : int
+        Total observation count.
+    has_classification : bool
+        True for classification problems.
+    portfolio_mean_error : float
+        Portfolio-wide mean error.
+    positive_class_total : int
+        Count of label = 1 observations.
+    total_fn, total_fp : int
+        Portfolio-wide confusion counts.
+
+    Returns
+    -------
+    str
+        Executive summary text.
+    """
     high = [f for f in findings if f.severity_score > 1.0]
     moderate = [f for f in findings if 0.5 < f.severity_score <= 1.0]
     parts: List[str] = []
@@ -217,9 +307,7 @@ def build_executive_summary(
             f"Positive class total: {positive_class_total:,}. "
             f"Portfolio FN: {total_fn:,}, FP: {total_fp:,}."
         )
-        fn_concentrated = [
-            f for f in findings if f.profile.fn_rate_vs_portfolio > 20.0
-        ]
+        fn_concentrated = [f for f in findings if f.profile.fn_rate_vs_portfolio > 20.0]
         if fn_concentrated:
             ids = ", ".join(str(f.cluster_id) for f in fn_concentrated)
             parts.append(
@@ -234,10 +322,21 @@ def detect_systemic_issues(
     findings: List[ClusterFinding],
     has_classification: bool,
 ) -> List[str]:
-    """Heuristic systemic-issue detector.
+    """Heuristic detector for issues that span multiple clusters.
 
-    Issues raised here describe patterns that span multiple clusters or that
-    indicate model-wide design problems rather than cluster-local glitches.
+    Parameters
+    ----------
+    global_mismatches : dict of str to float
+        Per-feature ``error_rf_importance - primary_reliance``.
+    findings : list of ClusterFinding
+        Severity-ranked findings.
+    has_classification : bool
+        True for classification problems.
+
+    Returns
+    -------
+    list of str
+        Zero or more systemic-issue descriptions.
     """
     out: List[str] = []
     sysmismatch = [k for k, v in global_mismatches.items() if v > 0.1]
@@ -255,11 +354,13 @@ def detect_systemic_issues(
                 "indicates a localised detection blind spot."
             )
     high_bias = [
-        f for f in findings if abs(f.profile.bias) / max(f.profile.mean_error, 1e-9) > 0.5
+        f
+        for f in findings
+        if abs(f.profile.bias) / max(f.profile.mean_error, 1e-9) > 0.5
     ]
     if len(high_bias) >= max(2, len(findings) // 3):
         out.append(
-            "Bias dominates error in ≥1/3 of clusters — model is systematically "
-            "miscalibrated rather than randomly noisy."
+            "Bias dominates error in >=1/3 of clusters — model is "
+            "systematically miscalibrated rather than randomly noisy."
         )
     return out

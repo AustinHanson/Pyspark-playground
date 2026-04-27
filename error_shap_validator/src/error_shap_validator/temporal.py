@@ -3,19 +3,22 @@
 Given a dataset already enriched with ``_error_cluster`` and a time bucket
 column, this module produces three views:
 
-    * cluster size / mean error / bias by time bucket;
-    * early-third vs late-third population migration per cluster;
-    * a textual drift label: ``GROWING``, ``SHRINKING``, ``STABLE``.
+* cluster size / mean error / bias by time bucket;
+* early-third vs late-third population migration per cluster;
+* a textual drift label: ``GROWING``, ``SHRINKING``, ``STABLE``.
 
-A "third" here is the chronological partition: rows are ordered by the time
-column and split into three equal contiguous buckets, regardless of calendar
-spacing. This is robust to gaps and leaves the caller free to use any time
-representation (ints, dates, strings).
+Notes
+-----
+A "third" here is the chronological partition: rows are ordered by the
+time column and split into three equal contiguous buckets, regardless of
+calendar spacing. This is robust to gaps and leaves the caller free to
+use any time representation (ints, dates, strings).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import List
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -24,6 +27,22 @@ from pyspark.sql.window import Window
 
 @dataclass
 class TemporalSlice:
+    """Cluster statistics for a single time bucket.
+
+    Attributes
+    ----------
+    cluster_id : int
+        Cluster identifier.
+    bucket : str
+        String representation of the time-bucket value.
+    n_obs : int
+        Observation count in this bucket and cluster.
+    mean_error : float
+        Mean error inside the bucket and cluster.
+    bias : float
+        Mean signed residual inside the bucket and cluster.
+    """
+
     cluster_id: int
     bucket: str
     n_obs: int
@@ -33,10 +52,24 @@ class TemporalSlice:
 
 @dataclass
 class TemporalDrift:
+    """Population-share drift between early and late thirds.
+
+    Attributes
+    ----------
+    cluster_id : int
+        Cluster identifier.
+    early_share : float
+        Cluster share of population in the early third.
+    late_share : float
+        Cluster share of population in the late third.
+    drift_label : str
+        ``"GROWING"``, ``"SHRINKING"``, or ``"STABLE"``.
+    """
+
     cluster_id: int
     early_share: float
     late_share: float
-    drift_label: str  # GROWING / SHRINKING / STABLE
+    drift_label: str
 
 
 def temporal_breakdown(
@@ -46,6 +79,26 @@ def temporal_breakdown(
     error_col: str = "_error_target",
     residual_col: str = "_signed_residual",
 ) -> List[TemporalSlice]:
+    """Compute per-(time, cluster) summary statistics.
+
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame with cluster ids attached.
+    time_col : str
+        Time bucket column.
+    cluster_col : str, default "_error_cluster"
+        Cluster id column.
+    error_col : str, default "_error_target"
+        Error target column.
+    residual_col : str, default "_signed_residual"
+        Signed residual column.
+
+    Returns
+    -------
+    list of TemporalSlice
+        Slices for every observed ``(time, cluster)`` combination.
+    """
     rows = (
         df.groupBy(time_col, cluster_col)
         .agg(
@@ -75,9 +128,25 @@ def temporal_drift(
 ) -> List[TemporalDrift]:
     """Compute early-third vs late-third population shares per cluster.
 
-    A cluster is GROWING if its share of the population increases by more
-    than ``growing_threshold`` between thirds, SHRINKING if it decreases by
-    that much, STABLE otherwise.
+    A cluster is ``GROWING`` if its share of the population increases by
+    more than ``growing_threshold`` between thirds, ``SHRINKING`` if it
+    decreases by that much, ``STABLE`` otherwise.
+
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame with cluster ids attached.
+    time_col : str
+        Time column used to order rows for splitting into thirds.
+    cluster_col : str, default "_error_cluster"
+        Cluster id column.
+    growing_threshold : float, default 0.20
+        Minimum relative change in share to label drift.
+
+    Returns
+    -------
+    list of TemporalDrift
+        One entry per cluster present in either the early or late third.
     """
     indexed = df.withColumn(
         "_time_rank",
@@ -118,5 +187,12 @@ def temporal_drift(
                 label = "SHRINKING"
             else:
                 label = "STABLE"
-        out.append(TemporalDrift(cluster_id=cid, early_share=es, late_share=ls, drift_label=label))
+        out.append(
+            TemporalDrift(
+                cluster_id=cid,
+                early_share=es,
+                late_share=ls,
+                drift_label=label,
+            )
+        )
     return out

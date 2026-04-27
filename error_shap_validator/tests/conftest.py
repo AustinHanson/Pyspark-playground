@@ -4,11 +4,12 @@ Synthetic datasets are deterministic (numpy seed=42). They are intentionally
 small so the test suite runs in a few seconds on a laptop, but each contains
 the structural feature the corresponding code path needs to exercise.
 """
+
 from __future__ import annotations
 
 import os
 import sys
-from typing import Iterator, List, Tuple
+from typing import Iterator, List
 
 import numpy as np
 import pytest
@@ -53,10 +54,17 @@ def regression_df(spark: SparkSession) -> DataFrame:
     pred[f4 > 1.0] -= 0.8 + rng.normal(0, 0.1, np.sum(f4 > 1.0))
     pred[f5 < -1.0] += 0.7 + rng.normal(0, 0.1, np.sum(f5 < -1.0))
     pred += rng.normal(0, 0.2, n)
-    rows = list(zip(
-        f1.tolist(), f2.tolist(), f3.tolist(), f4.tolist(), f5.tolist(),
-        label.tolist(), pred.tolist(),
-    ))
+    rows = list(
+        zip(
+            f1.tolist(),
+            f2.tolist(),
+            f3.tolist(),
+            f4.tolist(),
+            f5.tolist(),
+            label.tolist(),
+            pred.tolist(),
+        )
+    )
     return spark.createDataFrame(
         rows,
         ["f1", "f2", "f3", "f4", "f5", "label", "prediction"],
@@ -85,10 +93,17 @@ def balanced_classification_df(spark: SparkSession) -> DataFrame:
     p_pred = p_true + 0.15 * (f4 > 0.8) - 0.15 * (f5 < -0.8)
     p_pred += rng.normal(0, 0.05, n)
     p_pred = np.clip(p_pred, 1e-4, 1 - 1e-4)
-    rows = list(zip(
-        f1.tolist(), f2.tolist(), f3.tolist(), f4.tolist(), f5.tolist(),
-        label.tolist(), p_pred.tolist(),
-    ))
+    rows = list(
+        zip(
+            f1.tolist(),
+            f2.tolist(),
+            f3.tolist(),
+            f4.tolist(),
+            f5.tolist(),
+            label.tolist(),
+            p_pred.tolist(),
+        )
+    )
     return spark.createDataFrame(
         rows,
         ["f1", "f2", "f3", "f4", "f5", "label", "prediction"],
@@ -131,10 +146,17 @@ def fraud_df(spark: SparkSession) -> DataFrame:
     pred += rng.normal(0, 0.005, n)
     pred = np.clip(pred, 1e-4, 1 - 1e-4)
 
-    rows = list(zip(
-        f1.tolist(), f2.tolist(), f3.tolist(), f4.tolist(), f5.tolist(),
-        label.tolist(), pred.tolist(),
-    ))
+    rows = list(
+        zip(
+            f1.tolist(),
+            f2.tolist(),
+            f3.tolist(),
+            f4.tolist(),
+            f5.tolist(),
+            label.tolist(),
+            pred.tolist(),
+        )
+    )
     return spark.createDataFrame(
         rows,
         ["f1", "f2", "f3", "f4", "f5", "label", "prediction"],

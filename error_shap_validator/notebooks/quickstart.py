@@ -1,6 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Error-Aware RF + SHAP MRM Validator — Quickstart
+# MAGIC # Error-Aware RF + SHAP Validator — Quickstart
 # MAGIC
 # MAGIC Generates a synthetic regression dataset, runs the seven-stage validation
 # MAGIC pipeline, and prints the full report.
@@ -33,8 +33,17 @@ pred[f4 > 1.0] -= 0.8
 pred[f5 < -1.0] += 0.7
 pred += rng.normal(0, 0.2, n)
 
-rows = list(zip(f1.tolist(), f2.tolist(), f3.tolist(), f4.tolist(), f5.tolist(),
-                label.tolist(), pred.tolist()))
+rows = list(
+    zip(
+        f1.tolist(),
+        f2.tolist(),
+        f3.tolist(),
+        f4.tolist(),
+        f5.tolist(),
+        label.tolist(),
+        pred.tolist(),
+    )
+)
 df = spark.createDataFrame(rows, ["f1", "f2", "f3", "f4", "f5", "label", "prediction"])
 df.show(5)
 
@@ -52,7 +61,7 @@ fw = ErrorSHAPValidationFramework(
     n_clusters=5,
     n_trees=100,
     max_depth=6,
-    shap_strategy="auto",   # picks native_shap if installed, else distributed_udf
+    shap_strategy="auto",  # picks native_shap if installed, else distributed_udf
 )
 
 report = fw.run_full_validation(

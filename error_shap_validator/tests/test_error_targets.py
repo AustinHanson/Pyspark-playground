@@ -1,4 +1,5 @@
 """Tests for the error_targets module."""
+
 from __future__ import annotations
 
 import math
@@ -20,10 +21,16 @@ def test_absolute_residual(regression_df):
     )
     assert "_error_target" in out.columns
     assert "_signed_residual" in out.columns
-    rows = out.select("label", "prediction", "_error_target", "_signed_residual").take(50)
+    rows = out.select("label", "prediction", "_error_target", "_signed_residual").take(
+        50
+    )
     for r in rows:
-        assert r["_error_target"] == pytest.approx(abs(r["label"] - r["prediction"]), rel=1e-9)
-        assert r["_signed_residual"] == pytest.approx(r["prediction"] - r["label"], rel=1e-9)
+        assert r["_error_target"] == pytest.approx(
+            abs(r["label"] - r["prediction"]), rel=1e-9
+        )
+        assert r["_signed_residual"] == pytest.approx(
+            r["prediction"] - r["label"], rel=1e-9
+        )
 
 
 def test_squared_residual(regression_df):
@@ -68,7 +75,9 @@ def test_logloss(balanced_classification_df):
 
 def test_misclassification_prevalence_guard(balanced_classification_df):
     # Force a near-perfect predictor by overwriting prediction = label.
-    df = balanced_classification_df.withColumn("prediction", F.col("label").cast("double"))
+    df = balanced_classification_df.withColumn(
+        "prediction", F.col("label").cast("double")
+    )
     with pytest.raises(ValueError, match="prevalence"):
         compute_error_target(
             df,

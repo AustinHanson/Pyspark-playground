@@ -1,6 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # Error-Aware RF + SHAP MRM Validator — Advanced Usage
+# MAGIC # Error-Aware RF + SHAP Validator — Advanced Usage
 # MAGIC
 # MAGIC * Fraud-imbalanced classifier with full-population SHAP.
 # MAGIC * Custom primary-model reliance dictionary.
@@ -40,8 +40,18 @@ pred = np.clip(pred + rng.normal(0, 0.005, n), 1e-4, 1 - 1e-4)
 
 vintage = rng.integers(0, 6, n)  # 6 monthly vintages
 
-rows = list(zip(f1.tolist(), f2.tolist(), f3.tolist(), f4.tolist(), f5.tolist(),
-                label.tolist(), pred.tolist(), vintage.tolist()))
+rows = list(
+    zip(
+        f1.tolist(),
+        f2.tolist(),
+        f3.tolist(),
+        f4.tolist(),
+        f5.tolist(),
+        label.tolist(),
+        pred.tolist(),
+        vintage.tolist(),
+    )
+)
 fraud_df = spark.createDataFrame(
     rows, ["f1", "f2", "f3", "f4", "f5", "label", "prediction", "month"]
 )
@@ -85,8 +95,10 @@ fw.generate_validation_report()
 # COMMAND ----------
 
 worst = max(report.findings, key=lambda f: f.profile.fn_rate_vs_portfolio)
-print(f"Worst FN concentration: cluster {worst.cluster_id} "
-      f"holds {worst.profile.fn_rate_vs_portfolio:.1f}% of all portfolio FNs.")
+print(
+    f"Worst FN concentration: cluster {worst.cluster_id} "
+    f"holds {worst.profile.fn_rate_vs_portfolio:.1f}% of all portfolio FNs."
+)
 
 fw.print_cluster_shap_detail(worst.cluster_id)
 
@@ -125,8 +137,10 @@ slices = temporal_breakdown(enriched, time_col="month")
 drift = temporal_drift(enriched, time_col="month")
 
 for d in drift:
-    print(f"Cluster {d.cluster_id}: early {d.early_share:.2%} -> "
-          f"late {d.late_share:.2%}  [{d.drift_label}]")
+    print(
+        f"Cluster {d.cluster_id}: early {d.early_share:.2%} -> "
+        f"late {d.late_share:.2%}  [{d.drift_label}]"
+    )
 
 # COMMAND ----------
 

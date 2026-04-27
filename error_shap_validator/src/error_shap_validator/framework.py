@@ -1,7 +1,7 @@
 """Top-level orchestrator for the Error-Aware RF + SHAP validation pipeline."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
 import pandas as pd
@@ -14,20 +14,12 @@ from error_shap_validator.diagnostics import (
     cross_cluster_similarity,
 )
 from error_shap_validator.error_rf import train_error_rf
-from error_shap_validator.error_targets import (
-    compute_error_target,
-    is_classification_misclassification,
-)
+from error_shap_validator.error_targets import compute_error_target
 from error_shap_validator.leaf_clustering import (
     cluster_leaf_vectors,
     extract_leaf_vectors,
 )
-from error_shap_validator.models import (
-    ClusterFinding,
-    ClusterProfile,
-    FeatureDiagnostic,
-    ValidationReport,
-)
+from error_shap_validator.models import ClusterFinding, ValidationReport
 from error_shap_validator.reporting import (
     export_findings_to_pandas,
     print_cluster_shap_detail,
@@ -46,24 +38,52 @@ from error_shap_validator.shap_aggregation import (
     explode_shap_columns,
 )
 from error_shap_validator.shap_strategy import SHAPStrategy
-from error_shap_validator.stability import (
-    StabilityResult,
-    run_stability_test as _run_stability_test,
-)
+from error_shap_validator.stability import StabilityResult
+from error_shap_validator.stability import run_stability_test as _run_stability_test
 
 
 def _print_step(step: int, total: int, msg: str, indent: bool = False) -> None:
+    """Print a stage progress line."""
     prefix = f"[{step}/{total}]" if not indent else "      "
     print(f"{prefix} {msg}")
 
 
 class ErrorSHAPValidationFramework:
-    """End-to-end MRM validation framework.
+    """End-to-end validation framework.
 
     Construct once, call :py:meth:`run_full_validation` per dataset. The
     framework keeps the enriched DataFrame in memory after a run so callers
     can drill down via :py:meth:`get_cluster_data` or
     :py:meth:`print_cluster_shap_detail`.
+
+    Parameters
+    ----------
+    model_type : str, default "regression"
+        Either ``"regression"`` or ``"classification"``.
+    error_metric : str, default "absolute_residual"
+        Error metric name from
+        :mod:`error_shap_validator.error_targets`.
+    n_trees : int, default 200
+        Number of trees in the secondary error RF.
+    max_depth : int, default 8
+        Maximum tree depth.
+    n_clusters : int, default 5
+        Number of error clusters.
+    clustering_method : str, default "kmeans"
+        Clustering algorithm; ``"kmeans"`` or ``"bisecting"``.
+    shap_strategy : str, default "auto"
+        SHAP backend; ``"auto"``, ``"native_shap"``, ``"synapse"``, or
+        ``"distributed_udf"``.
+    shap_background_size : int, default 400
+        SHAP baseline reference sample size.
+    min_error_prevalence : float, default 0.005
+        Minimum error rate when ``misclassification`` is selected.
+    classification_threshold : float, default 0.5
+        Decision threshold for the ``misclassification`` metric.
+    seed : int, default 42
+        Random seed.
+    verbose : bool, default True
+        Print progress lines per stage.
     """
 
     def __init__(
@@ -94,7 +114,6 @@ class ErrorSHAPValidationFramework:
         self.seed = seed
         self.verbose = verbose
 
-        # State populated by run_full_validation
         self._enriched_df: Optional[DataFrame] = None
         self._report: Optional[ValidationReport] = None
         self._feature_cols: Optional[List[str]] = None
@@ -103,7 +122,6 @@ class ErrorSHAPValidationFramework:
         self._error_rf_model = None
         self._cluster_model = None
 
-    # ------------------------------------------------------------------ public
     def run_full_validation(
         self,
         df: DataFrame,
@@ -115,23 +133,34 @@ class ErrorSHAPValidationFramework:
         time_col: Optional[str] = None,
         primary_reliance: Optional[Dict[str, float]] = None,
     ) -> ValidationReport:
-        """Run all seven pipeline stages and return a :py:class:`ValidationReport`.
+        """Run all seven pipeline stages and return a :class:`ValidationReport`.
 
-        Args:
-            df: Spark DataFrame with features, label, primary-model prediction.
-            feature_cols: Ordered feature column names.
-            label_col: Ground-truth column name.
-            prediction_col: Primary-model prediction column. For classification
-                this should be the predicted positive-class probability.
-            uid_col: Optional unique row id; used if the caller wants to
-                cross-reference enriched rows back to upstream tables.
-            primary_model_object: Reserved for future direct primary-model
-                SHAP integration (e.g. an MLlib classifier exposing trees).
-                Currently unused but accepted for API stability.
-            time_col: Optional time column for downstream temporal analysis.
-            primary_reliance: Optional dict ``{feature: importance}`` proxying
-                primary-model feature use. Falls back to a global SHAP-based
-                proxy when absent.
+        Parameters
+        ----------
+        df : pyspark.sql.DataFrame
+            Spark DataFrame with features, label, primary-model prediction.
+        feature_cols : sequence of str
+            Ordered feature column names.
+        label_col : str
+            Ground-truth column name.
+        prediction_col : str
+            Primary-model prediction column. For classification this should
+            be the predicted positive-class probability.
+        uid_col : str, optional
+            Optional unique row id; reserved for future use.
+        primary_model_object : object, optional
+            Reserved for future direct primary-model SHAP integration.
+        time_col : str, optional
+            Optional time column for downstream temporal analysis.
+        primary_reliance : dict of str to float, optional
+            ``{feature: importance}`` proxy for primary-model feature use.
+            Falls back to a global SHAP-based proxy when absent.
+
+        Returns
+        -------
+        ValidationReport
+            Severity-ranked findings, global feature importances and
+            mismatches, systemic issues, and an executive summary.
         """
         feature_cols = list(feature_cols)
         self._feature_cols = feature_cols
@@ -154,9 +183,7 @@ class ErrorSHAPValidationFramework:
         n_obs = with_target.count()
         positive_class_total = 0
         if self.model_type == "classification":
-            positive_class_total = (
-                with_target.filter(F.col(label_col) == 1).count()
-            )
+            positive_class_total = with_target.filter(F.col(label_col) == 1).count()
             if self.verbose:
                 rate = (positive_class_total / n_obs * 100.0) if n_obs else 0.0
                 _print_step(
@@ -195,9 +222,7 @@ class ErrorSHAPValidationFramework:
         clustered = clustered.cache()
 
         if self.verbose:
-            _print_step(
-                4, total_steps, "Computing SHAP values (full population)..."
-            )
+            _print_step(4, total_steps, "Computing SHAP values (full population)...")
         strategy = SHAPStrategy(
             strategy=self.shap_strategy,
             background_size=self.shap_background_size,
@@ -205,7 +230,10 @@ class ErrorSHAPValidationFramework:
         )
         if self.verbose:
             _print_step(
-                4, total_steps, f"SHAP backend: {strategy.resolved_backend}", indent=True
+                4,
+                total_steps,
+                f"SHAP backend: {strategy.resolved_backend}",
+                indent=True,
             )
         shap_df = strategy.compute_shap_values(clustered, feature_cols, rf_result.model)
         shap_df = explode_shap_columns(shap_df, feature_cols)
@@ -223,7 +251,8 @@ class ErrorSHAPValidationFramework:
 
         if self.verbose:
             _print_step(
-                6, total_steps,
+                6,
+                total_steps,
                 "Building feature diagnostics and cross-cluster analysis...",
             )
         _, cluster_stats = aggregate_cluster_shap(
@@ -231,9 +260,7 @@ class ErrorSHAPValidationFramework:
             feature_cols,
             label_col=label_col,
         )
-        importances_dict = {
-            f: imp for f, imp in rf_result.feature_importances
-        }
+        importances_dict = {f: imp for f, imp in rf_result.feature_importances}
         diagnostics_by_cluster = build_feature_diagnostics(
             cluster_stats,
             importances_dict,
@@ -285,7 +312,9 @@ class ErrorSHAPValidationFramework:
         global_mismatches = self._global_mismatches(
             importances_dict, primary_reliance, cluster_stats
         )
-        systemic = detect_systemic_issues(global_mismatches, findings, has_classification)
+        systemic = detect_systemic_issues(
+            global_mismatches, findings, has_classification
+        )
         total_fn = sum(p.false_negatives for p in profiles)
         total_fp = sum(p.false_positives for p in profiles)
         exec_summary = build_executive_summary(
@@ -316,13 +345,36 @@ class ErrorSHAPValidationFramework:
         self._report = report
         return report
 
-    # --------------------------------------------------------------- accessors
     def get_enriched_dataframe(self) -> DataFrame:
+        """Return the SHAP-enriched DataFrame from the most recent run.
+
+        Returns
+        -------
+        pyspark.sql.DataFrame
+            DataFrame with cluster ids and per-feature SHAP columns.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`run_full_validation` has not been called yet.
+        """
         if self._enriched_df is None:
             raise RuntimeError("Run run_full_validation() first.")
         return self._enriched_df
 
     def get_cluster_data(self, cluster_id: int) -> DataFrame:
+        """Return the enriched rows for a single cluster.
+
+        Parameters
+        ----------
+        cluster_id : int
+            Cluster id of interest.
+
+        Returns
+        -------
+        pyspark.sql.DataFrame
+            Subset of the enriched DataFrame.
+        """
         df = self.get_enriched_dataframe()
         return df.filter(F.col("_error_cluster") == int(cluster_id))
 
@@ -337,6 +389,31 @@ class ErrorSHAPValidationFramework:
         stratify_col: Optional[str] = None,
         uid_col: Optional[str] = None,
     ) -> StabilityResult:
+        """Run a bootstrap stability test using this framework's settings.
+
+        Parameters
+        ----------
+        df : pyspark.sql.DataFrame
+            Source DataFrame.
+        feature_cols : sequence of str
+            Feature columns.
+        label_col, prediction_col : str
+            Ground-truth and prediction column names.
+        n_iterations : int, default 5
+            Bootstrap iteration count.
+        sample_fraction : float, default 0.7
+            Subsample fraction per iteration.
+        stratify_col : str, optional
+            When given, sample classes independently to preserve class
+            ratios in every iteration.
+        uid_col : str, optional
+            Optional row identifier.
+
+        Returns
+        -------
+        StabilityResult
+            Aggregate and per-cluster agreement plus rating.
+        """
         return _run_stability_test(
             df=df,
             feature_cols=list(feature_cols),
@@ -356,6 +433,18 @@ class ErrorSHAPValidationFramework:
         )
 
     def generate_validation_report(self, width: int = 100) -> str:
+        """Print and return the console report.
+
+        Parameters
+        ----------
+        width : int, default 100
+            Console width in characters.
+
+        Returns
+        -------
+        str
+            The full report text.
+        """
         if self._report is None:
             raise RuntimeError("Run run_full_validation() first.")
         report_text = render_console_report(self._report, width=width)
@@ -363,6 +452,23 @@ class ErrorSHAPValidationFramework:
         return report_text
 
     def print_cluster_shap_detail(self, cluster_id: int) -> str:
+        """Print and return per-feature SHAP detail for a cluster.
+
+        Parameters
+        ----------
+        cluster_id : int
+            Cluster id to drill into.
+
+        Returns
+        -------
+        str
+            The detail text.
+
+        Raises
+        ------
+        KeyError
+            If ``cluster_id`` is not present in the report.
+        """
         if self._report is None:
             raise RuntimeError("Run run_full_validation() first.")
         finding = next(
@@ -375,17 +481,18 @@ class ErrorSHAPValidationFramework:
         return text
 
     def export_findings_to_pandas(self) -> pd.DataFrame:
+        """Return findings flattened to a one-row-per-(cluster, feature) DataFrame."""
         if self._report is None:
             raise RuntimeError("Run run_full_validation() first.")
         return export_findings_to_pandas(self._report)
 
-    # --------------------------------------------------------------- internals
     @staticmethod
     def _global_mismatches(
         error_rf_importances: Dict[str, float],
         primary_reliance: Optional[Dict[str, float]],
         cluster_stats,
     ) -> Dict[str, float]:
+        """Compute global per-feature ``error_rf - primary_reliance`` deltas."""
         total_imp = sum(abs(v) for v in error_rf_importances.values()) or 1.0
         erf_norm = {k: abs(v) / total_imp for k, v in error_rf_importances.items()}
         if primary_reliance is None:
@@ -406,7 +513,7 @@ class ErrorSHAPValidationFramework:
         }
 
 
-def run_full_mrm_validation(
+def validate_model(
     df: DataFrame,
     feature_cols: Sequence[str],
     label_col: str,
@@ -419,11 +526,38 @@ def run_full_mrm_validation(
     run_stability: bool = False,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Convenience entrypoint covering the common case end-to-end.
+    """Run the full validation pipeline as a one-call convenience entrypoint.
 
-    Returns a dict with ``report`` and (optionally) ``stability``. When
-    ``stratify_stability`` is True the bootstrap stability test stratifies on
-    ``label_col`` so the class ratio is preserved every iteration.
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame with features, label, and primary-model prediction.
+    feature_cols : sequence of str
+        Feature columns.
+    label_col, prediction_col : str
+        Column names for ground truth and primary-model prediction.
+    model_type : str, default "regression"
+        Either ``"regression"`` or ``"classification"``.
+    error_metric : str, optional
+        Defaults to ``"absolute_residual"`` for regression and
+        ``"probability_error"`` for classification.
+    n_clusters : int, default 5
+        Number of error clusters.
+    shap_strategy : str, default "auto"
+        SHAP backend.
+    stratify_stability : bool, default True
+        Stratify the bootstrap stability test on ``label_col`` so the class
+        ratio is preserved every iteration.
+    run_stability : bool, default False
+        Whether to run the stability test as well.
+    seed : int, default 42
+        Random seed.
+
+    Returns
+    -------
+    dict
+        Keys ``framework`` (the constructed framework instance), ``report``
+        (the :class:`ValidationReport`), and optionally ``stability``.
     """
     if error_metric is None:
         error_metric = (

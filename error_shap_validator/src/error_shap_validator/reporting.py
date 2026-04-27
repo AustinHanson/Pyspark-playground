@@ -1,10 +1,11 @@
 """Console reporting and pandas export.
 
-The console report uses box-drawing characters (no emoji) and is intended to
-be readable in a Databricks notebook cell or a plain terminal. The pandas
-export flattens findings into one row per (cluster, feature) for easy
-downstream analytics or dashboard ingestion.
+The console report uses box-drawing characters and is intended to be
+readable in a Databricks notebook cell or a plain terminal. The pandas
+export flattens findings into one row per ``(cluster, feature)`` for
+easy downstream analytics or dashboard ingestion.
 """
+
 from __future__ import annotations
 
 from typing import List, Optional
@@ -17,24 +18,27 @@ from error_shap_validator.models import (
     ValidationReport,
 )
 
-
 HBAR = "─"
 DOUBLE = "═"
 
 
 def _box_top(width: int) -> str:
+    """Top border of a box of total ``width``."""
     return "┌" + HBAR * (width - 2) + "┐"
 
 
 def _box_bottom(width: int) -> str:
+    """Bottom border of a box of total ``width``."""
     return "└" + HBAR * (width - 2) + "┘"
 
 
 def _box_mid(width: int) -> str:
+    """Mid divider of a box of total ``width``."""
     return "├" + HBAR * (width - 2) + "┤"
 
 
 def _box_line(text: str, width: int) -> str:
+    """Render one boxed line truncated/padded to ``width``."""
     inner = width - 4
     if len(text) > inner:
         text = text[: inner - 1] + "…"
@@ -42,6 +46,7 @@ def _box_line(text: str, width: int) -> str:
 
 
 def _bar(value: float, max_value: float, width: int = 30) -> str:
+    """Render a horizontal proportion bar."""
     if max_value <= 0:
         return ""
     filled = int(round((value / max_value) * width))
@@ -49,10 +54,23 @@ def _bar(value: float, max_value: float, width: int = 30) -> str:
 
 
 def render_console_report(report: ValidationReport, width: int = 100) -> str:
-    """Build the full text report as a single string."""
+    """Return the full text report as a single string.
+
+    Parameters
+    ----------
+    report : ValidationReport
+        Result of :py:meth:`ErrorSHAPValidationFramework.run_full_validation`.
+    width : int, default 100
+        Console width in characters.
+
+    Returns
+    -------
+    str
+        Multi-line report.
+    """
     lines: List[str] = []
     lines.append(DOUBLE * width)
-    lines.append("Error-Aware RF + SHAP MRM Validation Report".center(width))
+    lines.append("Error-Aware RF + SHAP Validation Report".center(width))
     lines.append(DOUBLE * width)
     lines.append("")
 
@@ -63,7 +81,8 @@ def render_console_report(report: ValidationReport, width: int = 100) -> str:
     lines.append("")
     lines.append(
         f"Model type: {report.model_type} | Error metric: {report.error_metric} | "
-        f"Clusters: {report.n_clusters} | Total observations: {report.total_observations:,}"
+        f"Clusters: {report.n_clusters} | "
+        f"Total observations: {report.total_observations:,}"
     )
     if report.model_type == "classification":
         lines.append(
@@ -73,7 +92,6 @@ def render_console_report(report: ValidationReport, width: int = 100) -> str:
         )
     lines.append("")
 
-    # Global importances
     lines.append("Global Error-RF Feature Importances")
     lines.append(HBAR * width)
     if report.global_feature_importances_error_rf:
@@ -86,7 +104,6 @@ def render_console_report(report: ValidationReport, width: int = 100) -> str:
             lines.append(f"{feat:<24} {imp:7.4f}  {_bar(imp, max_imp, 40)}")
     lines.append("")
 
-    # Importance mismatches
     lines.append("Importance Mismatches (error RF vs primary reliance)")
     lines.append(HBAR * width)
     if report.global_importance_mismatches:
@@ -105,11 +122,10 @@ def render_console_report(report: ValidationReport, width: int = 100) -> str:
         lines.append("Systemic Issues")
         lines.append(HBAR * width)
         for s in report.systemic_issues:
-            for chunk in _wrap("• " + s, width):
+            for chunk in _wrap("- " + s, width):
                 lines.append(chunk)
         lines.append("")
 
-    # Cluster findings
     lines.append("Cluster Findings (sorted by severity)")
     lines.append(DOUBLE * width)
     for f in report.findings:
@@ -120,11 +136,13 @@ def render_console_report(report: ValidationReport, width: int = 100) -> str:
 
 
 def _render_finding(f: ClusterFinding, model_type: str, width: int) -> List[str]:
+    """Render one finding into a list of boxed lines."""
     lines: List[str] = []
     p = f.profile
     header = (
         f"#{f.severity_rank}  Cluster {f.cluster_id}  "
-        f"score={f.severity_score:.3f}  size={p.n_obs:,} ({p.pct_of_portfolio:.1f}%)"
+        f"score={f.severity_score:.3f}  size={p.n_obs:,} "
+        f"({p.pct_of_portfolio:.1f}%)"
     )
     lines.append(_box_top(width))
     lines.append(_box_line(header, width))
@@ -163,7 +181,8 @@ def _render_finding(f: ClusterFinding, model_type: str, width: int) -> List[str]
         if p.fn_rate_vs_portfolio > 20.0:
             lines.append(
                 _box_line(
-                    f"!! WARNING: cluster holds >20% of all portfolio false negatives",
+                    "!! WARNING: cluster holds >20% of all "
+                    "portfolio false negatives",
                     width,
                 )
             )
@@ -193,7 +212,7 @@ def _render_finding(f: ClusterFinding, model_type: str, width: int) -> List[str]
     if f.related_clusters:
         lines.append(
             _box_line(
-                f"Related clusters: {', '.join(str(c) for c in f.related_clusters)}",
+                "Related clusters: " f"{', '.join(str(c) for c in f.related_clusters)}",
                 width,
             )
         )
@@ -208,6 +227,7 @@ def _render_finding(f: ClusterFinding, model_type: str, width: int) -> List[str]
 
 
 def _wrap(text: str, width: int) -> List[str]:
+    """Word-wrap ``text`` to lines of at most ``width`` characters."""
     if not text:
         return [""]
     words = text.split()
@@ -230,15 +250,31 @@ def print_cluster_shap_detail(
     finding: ClusterFinding,
     feature_diagnostics: Optional[List[FeatureDiagnostic]] = None,
 ) -> str:
-    """Render a per-feature SHAP detail block for a single cluster."""
-    drivers = feature_diagnostics if feature_diagnostics is not None else finding.top_drivers
+    """Render a per-feature SHAP detail block for a single cluster.
+
+    Parameters
+    ----------
+    finding : ClusterFinding
+        Finding for the cluster of interest.
+    feature_diagnostics : list of FeatureDiagnostic, optional
+        Override list of diagnostics. Defaults to ``finding.top_drivers``.
+
+    Returns
+    -------
+    str
+        Multi-line table.
+    """
+    drivers = (
+        feature_diagnostics if feature_diagnostics is not None else finding.top_drivers
+    )
     p = finding.profile
     out: List[str] = []
     out.append(f"Cluster {p.cluster_id} — per-feature SHAP detail (n={p.n_obs:,})")
     out.append(HBAR * 110)
     out.append(
         f"{'feature':<24}{'mean_shap':>11}{'|SHAP|':>10}{'dir':>10}"
-        f"{'bias':>9}{'erf_imp':>10}{'shap+':>10}{'shap-':>10}{'divergence':>12}{'flag':>6}"
+        f"{'bias':>9}{'erf_imp':>10}{'shap+':>10}{'shap-':>10}"
+        f"{'divergence':>12}{'flag':>6}"
     )
     out.append(HBAR * 110)
     for d in drivers:
@@ -259,7 +295,18 @@ def print_cluster_shap_detail(
 
 
 def export_findings_to_pandas(report: ValidationReport) -> pd.DataFrame:
-    """Flatten findings into a one-row-per-(cluster,feature) DataFrame."""
+    """Flatten findings into a one-row-per-(cluster, feature) DataFrame.
+
+    Parameters
+    ----------
+    report : ValidationReport
+        Validation report to export.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Flat table; empty when no findings.
+    """
     rows: List[dict] = []
     for f in report.findings:
         p = f.profile

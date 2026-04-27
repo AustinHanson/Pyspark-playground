@@ -1,37 +1,46 @@
 """SHAP backend selection and full-population SHAP computation.
 
-This module is the core fidelity safeguard: SHAP values are computed against
-the actual Spark MLlib RF, never against a sklearn surrogate, and they are
-computed for every observation in the input DataFrame, never for a sample of
-it. The only sampling permitted anywhere in the framework is the small
-background reference set (300-500 rows) used as the SHAP baseline.
+This module is the core fidelity safeguard: SHAP values are computed
+against the actual Spark MLlib RF, never against a scikit-learn surrogate,
+and they are computed for every observation in the input DataFrame, never
+for a sample of it. The only sampling permitted anywhere in the framework
+is the small background reference set (300-500 rows) used as the SHAP
+baseline.
 
+Notes
+-----
 Backends, in priority order:
-    1. ``native_shap``     — ``shap.TreeExplainer`` against the Spark tree
-       ensemble. The expensive scoring step is wrapped in a pandas_udf that
-       broadcasts the explainer and processes partitions independently.
-    2. ``synapse``         — SynapseML's ``TabularSHAP``. Fully distributed
-       and uses Spark's internal model representation directly.
-    3. ``distributed_udf`` — Pure pandas_udf fallback that approximates SHAP
-       using marginal contributions against the broadcast background sample.
-       No third-party SHAP dependency required.
 
-Caller picks the backend via ``ErrorSHAPValidationFramework(shap_strategy=...)``;
-``"auto"`` picks the highest-priority importable backend.
+1. ``native_shap``
+    :class:`shap.TreeExplainer` against the Spark tree ensemble. The
+    expensive scoring step is wrapped in a ``pandas_udf`` that broadcasts
+    the explainer and processes partitions independently.
+2. ``synapse``
+    SynapseML's ``TabularSHAP``. Fully distributed and uses Spark's
+    internal model representation directly.
+3. ``distributed_udf``
+    Pure ``pandas_udf`` fallback that approximates SHAP using marginal
+    contributions against the broadcast background sample. No third-party
+    SHAP dependency required.
+
+The caller picks the backend via
+``ErrorSHAPValidationFramework(shap_strategy=...)``; ``"auto"`` picks the
+highest-priority importable backend.
 """
+
 from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Union
+from typing import List, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
 from pyspark.ml.classification import RandomForestClassificationModel
 from pyspark.ml.regression import RandomForestRegressionModel
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
-from pyspark.sql.types import ArrayType, DoubleType, StructField, StructType
+from pyspark.sql.types import ArrayType, DoubleType
 
 ErrorRFModel = Union[RandomForestRegressionModel, RandomForestClassificationModel]
 
@@ -41,6 +50,7 @@ DEFAULT_BACKGROUND_SIZE = 400
 
 
 def _module_available(name: str) -> bool:
+    """Return True when ``name`` can be imported in the current environment."""
     try:
         importlib.import_module(name)
         return True
@@ -51,9 +61,24 @@ def _module_available(name: str) -> bool:
 def detect_backend(preferred: str = "auto") -> str:
     """Resolve a strategy string to a concrete backend name.
 
-    The result is always one of ``("native_shap", "synapse", "distributed_udf")``.
-    ``distributed_udf`` is always available because it relies only on numpy
-    and the Spark model itself.
+    Parameters
+    ----------
+    preferred : str, default "auto"
+        One of :data:`VALID_STRATEGIES`.
+
+    Returns
+    -------
+    str
+        Always one of ``"native_shap"``, ``"synapse"``, or
+        ``"distributed_udf"``.
+
+    Raises
+    ------
+    ValueError
+        If ``preferred`` is not a valid strategy name.
+    ImportError
+        If a specific backend was requested but its dependencies are not
+        importable.
     """
     if preferred not in VALID_STRATEGIES:
         raise ValueError(
@@ -84,8 +109,20 @@ def detect_backend(preferred: str = "auto") -> str:
 class SHAPStrategy:
     """Configuration object for SHAP computation.
 
-    The strategy itself is stateless (it holds no trained model). Bind it to
-    a model with :py:meth:`compute_shap_values`.
+    The strategy itself is stateless; bind it to a model with
+    :meth:`compute_shap_values`.
+
+    Attributes
+    ----------
+    strategy : str, default "auto"
+        Requested strategy. Resolved into :attr:`resolved_backend` at
+        construction time.
+    background_size : int, default :data:`DEFAULT_BACKGROUND_SIZE`
+        Number of rows in the SHAP baseline reference sample.
+    seed : int, default 42
+        Random seed for the background sample.
+    resolved_backend : str
+        Concrete backend chosen after resolution.
     """
 
     strategy: str = "auto"
@@ -93,9 +130,9 @@ class SHAPStrategy:
     seed: int = 42
 
     def __post_init__(self) -> None:
+        """Resolve the requested strategy to a concrete backend name."""
         self.resolved_backend: str = detect_backend(self.strategy)
 
-    # ------------------------------------------------------------------ public
     def compute_shap_values(
         self,
         df: DataFrame,
@@ -105,6 +142,21 @@ class SHAPStrategy:
         """Add a ``_shap_values`` array column with one value per feature.
 
         Every observation in ``df`` is explained — there is no row sampling.
+
+        Parameters
+        ----------
+        df : pyspark.sql.DataFrame
+            DataFrame to attribute SHAP values to.
+        feature_cols : sequence of str
+            Feature columns in the order used by the RF model.
+        model : ErrorRFModel
+            Trained Spark MLlib RF.
+
+        Returns
+        -------
+        pyspark.sql.DataFrame
+            Same rows as ``df`` plus a ``_shap_values`` ``ArrayType[Double]``
+            column.
         """
         backend = self.resolved_backend
         background = self._build_background(df, feature_cols)
@@ -115,15 +167,26 @@ class SHAPStrategy:
             return self._compute_synapse(df, feature_cols, model)
         return self._compute_distributed_udf(df, feature_cols, model, background)
 
-    # -------------------------------------------------------------- background
     def _build_background(
         self, df: DataFrame, feature_cols: Sequence[str]
     ) -> np.ndarray:
         """Sample a small background reference set used as the SHAP baseline.
 
-        This is the ONLY sampling allowed anywhere in the pipeline. The
+        This is the only sampling allowed anywhere in the pipeline. The
         background is a reference distribution against which marginal
         contributions are measured. It is not the explained population.
+
+        Parameters
+        ----------
+        df : pyspark.sql.DataFrame
+            Source DataFrame.
+        feature_cols : sequence of str
+            Feature columns to draw from.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(rows, n_features)`` background array.
         """
         n = df.count()
         size = min(self.background_size, max(50, n))
@@ -138,7 +201,6 @@ class SHAPStrategy:
             sample_pdf = df.select(*feature_cols).limit(size).toPandas()
         return sample_pdf.astype(float).to_numpy()
 
-    # -------------------------------------------------------- native_shap path
     def _compute_native_shap(
         self,
         df: DataFrame,
@@ -146,6 +208,7 @@ class SHAPStrategy:
         model: ErrorRFModel,
         background: np.ndarray,
     ) -> DataFrame:
+        """Compute SHAP using ``shap.TreeExplainer`` inside a pandas_udf."""
         import shap  # type: ignore
 
         spark = df.sparkSession
@@ -177,10 +240,17 @@ class SHAPStrategy:
     def _extract_tree_dicts(model: ErrorRFModel) -> List[dict]:
         """Convert Spark trees into the dict shape ``shap.TreeExplainer`` expects.
 
-        Each tree dict has keys ``children_left``, ``children_right``,
-        ``children_default``, ``features``, ``thresholds``, ``values``,
-        ``node_sample_weight``. We populate them by walking each Spark
-        DecisionTree's debug string.
+        Parameters
+        ----------
+        model : ErrorRFModel
+            Trained Spark MLlib RF.
+
+        Returns
+        -------
+        list of dict
+            One dict per tree with ``children_left``, ``children_right``,
+            ``children_default``, ``features``, ``thresholds``, ``values``,
+            and ``node_sample_weight`` arrays.
         """
         out: List[dict] = []
         for tree in model.trees:
@@ -213,13 +283,13 @@ class SHAPStrategy:
             )
         return out
 
-    # -------------------------------------------------------------- synapse path
     def _compute_synapse(
         self,
         df: DataFrame,
         feature_cols: Sequence[str],
         model: ErrorRFModel,
     ) -> DataFrame:
+        """Compute SHAP using SynapseML's distributed ``TabularSHAP``."""
         from synapse.ml.explainers import TabularSHAP  # type: ignore
 
         out_col_struct = "_synapse_shap_struct"
@@ -240,14 +310,11 @@ class SHAPStrategy:
             explainer = explainer.setTargetClasses([1])
 
         explained = explainer.transform(df)
-        # SynapseML returns shapValues as a struct; pull the first row of the
-        # contributions matrix (single output) into a plain double array.
         return explained.withColumn(
             SHAP_VALUES_COL,
             F.expr(f"transform({out_col_struct}.shapValues[0], x -> double(x))"),
         )
 
-    # ----------------------------------------------------- distributed_udf path
     def _compute_distributed_udf(
         self,
         df: DataFrame,
@@ -255,13 +322,14 @@ class SHAPStrategy:
         model: ErrorRFModel,
         background: np.ndarray,
     ) -> DataFrame:
-        """Marginal-contribution SHAP approximation using broadcast trees.
+        """Compute approximate SHAP via marginal contributions in a pandas_udf.
 
-        For each feature j we compute the average change in the RF prediction
-        when row[j] is overlaid onto each background row vs the unperturbed
-        background prediction. This is interventional/marginal-style SHAP
-        without permutation; it satisfies efficiency only approximately but
-        is dependency-free and runs entirely inside Spark.
+        For each feature ``j`` we compute the average change in the RF
+        prediction when ``row[j]`` is overlaid onto each background row vs
+        the unperturbed background prediction. This is interventional /
+        marginal-style SHAP without permutation; it satisfies efficiency
+        only approximately but is dependency-free and runs entirely inside
+        Spark.
         """
         spark = df.sparkSession
         feat_list = list(feature_cols)
@@ -302,7 +370,20 @@ class SHAPStrategy:
 
 
 def _walk_tree(tree: dict, X: np.ndarray) -> np.ndarray:
-    """Vectorised tree traversal returning leaf values for each row."""
+    """Vectorised tree traversal returning leaf values for each row.
+
+    Parameters
+    ----------
+    tree : dict
+        Tree dict produced by :func:`SHAPStrategy._extract_tree_dicts`.
+    X : numpy.ndarray
+        ``(n_rows, n_features)`` feature matrix.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(n_rows,)`` array of leaf values.
+    """
     n = X.shape[0]
     node = np.zeros(n, dtype=np.int64)
     children_left = tree["children_left"]
@@ -338,19 +419,23 @@ def _parse_spark_tree(tree) -> List[dict]:
     """Parse Spark's DecisionTree ``toDebugString`` into a flat node list.
 
     The debug string is the only stable, language-agnostic representation
-    exposed in PySpark < 3.4 for individual trees. Format example::
+    exposed in PySpark < 3.4 for individual trees.
 
-        DecisionTreeRegressionModel ... numNodes=5
-          If (feature 1 <= 0.42)
-           If (feature 0 <= -0.13)
-            Predict: 0.05
-           Else (feature 0 > -0.13)
-            Predict: 0.18
-          Else (feature 1 > 0.42)
-           Predict: 0.91
+    Parameters
+    ----------
+    tree : pyspark.ml.tree.DecisionTreeModel
+        A single tree from a fitted RF ensemble.
 
-    We translate the indented structure into nodes referencing each other by
-    array index; left child = "If" branch, right child = "Else" branch.
+    Returns
+    -------
+    list of dict
+        Node dicts with ``is_leaf``, ``feature``, ``threshold``, ``left``,
+        ``right``, and ``prediction`` keys.
+
+    Raises
+    ------
+    ValueError
+        If the debug string is malformed.
     """
     debug = tree.toDebugString
     lines = [ln for ln in debug.splitlines() if ln.strip()]
@@ -358,13 +443,12 @@ def _parse_spark_tree(tree) -> List[dict]:
     for ln in lines:
         stripped = ln.lstrip(" ")
         if stripped.startswith(("If", "Else", "Predict:")):
-            indent = (len(ln) - len(stripped))
+            indent = len(ln) - len(stripped)
             body.append((indent, stripped))
 
     nodes: List[dict] = []
 
     def parse(idx: int, parent_indent: int) -> tuple:
-        """Return (node_index, next_idx)."""
         if idx >= len(body):
             raise ValueError("Truncated tree debug string")
         indent, content = body[idx]
@@ -415,10 +499,8 @@ def _parse_spark_tree(tree) -> List[dict]:
                 right_id, next_idx = parse(next_idx + 1, indent)
                 nodes[node_id]["right"] = right_id
             else:
-                # malformed — point to the same leaf to be safe
                 nodes[node_id]["right"] = left_id
             return node_id, next_idx
-        # Else handled by caller after If
         raise ValueError(f"Unexpected node content: {content!r}")
 
     parse(0, -1)

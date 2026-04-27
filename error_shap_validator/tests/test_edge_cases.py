@@ -1,9 +1,9 @@
 """Edge-case coverage: sparse errors, single-class clusters, missing values."""
+
 from __future__ import annotations
 
 import numpy as np
 import pytest
-from pyspark.sql import functions as F
 
 from error_shap_validator.error_targets import compute_error_target
 from error_shap_validator.framework import ErrorSHAPValidationFramework
@@ -14,14 +14,15 @@ def test_almost_perfect_model_raises_on_misclassification(spark):
     rng = np.random.default_rng(0)
     n = 500
     labels = rng.integers(0, 2, n).astype(float).tolist()
-    rows = [
-        (rng.normal(), rng.normal(), labels[i], labels[i])
-        for i in range(n)
-    ]
+    rows = [(rng.normal(), rng.normal(), labels[i], labels[i]) for i in range(n)]
     df = spark.createDataFrame(rows, ["f1", "f2", "label", "prediction"])
     with pytest.raises(ValueError, match="prevalence"):
         compute_error_target(
-            df, "label", "prediction", "classification", "misclassification",
+            df,
+            "label",
+            "prediction",
+            "classification",
+            "misclassification",
             min_error_prevalence=0.05,
         )
 

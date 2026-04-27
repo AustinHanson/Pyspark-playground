@@ -1,10 +1,11 @@
 """Train the secondary error-predicting Random Forest.
 
-The error RF learns the *structure* of the primary model's mistakes. Whatever
+The error RF learns the structure of the primary model's mistakes. Whatever
 splits it discovers tell us where in feature space the primary model goes
 wrong; the leaf assignments give us a clustering proxy for "wrong for the
 same reasons".
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,17 +28,50 @@ ErrorRFModel = Union[RandomForestRegressionModel, RandomForestClassificationMode
 
 @dataclass
 class ErrorRFResult:
-    """Output of ``train_error_rf``."""
+    """Container holding everything produced by :func:`train_error_rf`.
+
+    Attributes
+    ----------
+    model : RandomForestRegressionModel or RandomForestClassificationModel
+        The fitted Spark MLlib RF.
+    feature_cols : list of str
+        Ordered feature column names supplied by the caller.
+    feature_importances : list of (str, float)
+        Feature importances sorted descending.
+    is_classifier : bool
+        True if a classifier was fit (misclassification metric only).
+    enriched_df : pyspark.sql.DataFrame
+        DataFrame with ``_error_features`` (Vector) and ``_error_pred``
+        columns attached for downstream stages.
+    """
 
     model: ErrorRFModel
     feature_cols: List[str]
     feature_importances: List[Tuple[str, float]]
     is_classifier: bool
-    enriched_df: DataFrame  # has _error_features (Vector) + _error_pred for diagnostics
+    enriched_df: DataFrame
 
 
-def _extract_positive_probability(df: DataFrame, prob_col: str, out_col: str) -> DataFrame:
-    """Pull P(class=1) out of a Spark probability vector column."""
+def _extract_positive_probability(
+    df: DataFrame, prob_col: str, out_col: str
+) -> DataFrame:
+    """Pull ``P(class=1)`` out of a Spark probability vector column.
+
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame containing a probability vector column.
+    prob_col : str
+        Name of the probability vector column.
+    out_col : str
+        Name for the output scalar column.
+
+    Returns
+    -------
+    pyspark.sql.DataFrame
+        DataFrame with ``out_col`` populated.
+    """
+
     @F.udf(returnType=DoubleType())
     def _to_double(v):
         if v is None:
@@ -63,29 +97,39 @@ def train_error_rf(
 ) -> ErrorRFResult:
     """Train an error-predicting RF and attach predictions to ``df``.
 
-    For ``misclassification`` error metric a ``RandomForestClassifier`` is used
-    and the error prediction is ``P(error=1)`` extracted from the probability
-    vector. For all other metrics a ``RandomForestRegressor`` is fit on the
-    continuous error target.
+    For the ``misclassification`` error metric a
+    :class:`RandomForestClassifier` is used and the error prediction is
+    ``P(error=1)`` extracted from the probability vector. For all other
+    metrics a :class:`RandomForestRegressor` is fit on the continuous error
+    target.
 
-    Args:
-        df: DataFrame already enriched by ``compute_error_target`` (must have
-            ``_error_target`` and ``_signed_residual``).
-        feature_cols: Same feature columns the primary model consumed.
-        model_type: ``"regression"`` or ``"classification"``.
-        error_metric: One of the metrics from ``error_targets``.
-        n_trees: Number of RF trees. 200 is a reasonable default for stability
-            while still allowing meaningful per-tree leaf vectors.
-        max_depth: Per-tree maximum depth. Deeper trees capture finer error
-            structure but slow leaf-vector computation downstream.
-        subsampling_rate: Row-level bagging rate.
-        feature_subset_strategy: Spark's ``featureSubsetStrategy``.
-        seed: Random seed.
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame already enriched by
+        :func:`~error_shap_validator.error_targets.compute_error_target`.
+    feature_cols : list of str
+        Same feature columns the primary model consumed.
+    model_type : str
+        Either ``"regression"`` or ``"classification"``.
+    error_metric : str
+        One of the metrics from :mod:`error_shap_validator.error_targets`.
+    n_trees : int, default 200
+        Number of RF trees.
+    max_depth : int, default 8
+        Per-tree maximum depth.
+    subsampling_rate : float, default 0.8
+        Row-level bagging rate.
+    feature_subset_strategy : str, default "sqrt"
+        Spark's ``featureSubsetStrategy``.
+    seed : int, default 42
+        Random seed.
 
-    Returns:
-        ``ErrorRFResult`` containing the model, feature ordering, sorted
-        importances, and a DataFrame with ``_error_features`` and
-        ``_error_pred`` columns for downstream stages.
+    Returns
+    -------
+    ErrorRFResult
+        Contains the fitted model, feature ordering, sorted importances,
+        and the DataFrame with ``_error_features`` and ``_error_pred``.
     """
     assembler = VectorAssembler(inputCols=feature_cols, outputCol="_error_features")
     assembled = assembler.transform(df)

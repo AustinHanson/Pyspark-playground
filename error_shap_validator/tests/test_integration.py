@@ -1,11 +1,10 @@
 """End-to-end integration test on the regression and balanced classification fixtures."""
-from __future__ import annotations
 
-import pytest
+from __future__ import annotations
 
 from error_shap_validator.framework import (
     ErrorSHAPValidationFramework,
-    run_full_mrm_validation,
+    validate_model,
 )
 
 
@@ -49,7 +48,7 @@ def test_end_to_end_regression(regression_df, regression_features):
 
 
 def test_end_to_end_classification(balanced_classification_df, classification_features):
-    out = run_full_mrm_validation(
+    out = validate_model(
         balanced_classification_df,
         classification_features,
         "label",
@@ -79,7 +78,9 @@ def test_get_cluster_data(regression_df, regression_features):
         shap_background_size=60,
         verbose=False,
     )
-    report = fw.run_full_validation(regression_df, regression_features, "label", "prediction")
+    report = fw.run_full_validation(
+        regression_df, regression_features, "label", "prediction"
+    )
     cid = report.findings[0].cluster_id
     sub = fw.get_cluster_data(cid)
     assert sub.count() == report.findings[0].profile.n_obs

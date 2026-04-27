@@ -1,6 +1,8 @@
 """Tests for error-predicting RF training."""
+
 from __future__ import annotations
 
+import pytest
 from pyspark.ml.classification import RandomForestClassificationModel
 from pyspark.ml.regression import RandomForestRegressionModel
 
@@ -13,8 +15,12 @@ def test_regression_error_rf(regression_df, regression_features):
         regression_df, "label", "prediction", "regression", "absolute_residual"
     )
     res = train_error_rf(
-        df, regression_features, "regression", "absolute_residual",
-        n_trees=20, max_depth=4,
+        df,
+        regression_features,
+        "regression",
+        "absolute_residual",
+        n_trees=20,
+        max_depth=4,
     )
     assert isinstance(res.model, RandomForestRegressionModel)
     assert not res.is_classifier
@@ -22,11 +28,13 @@ def test_regression_error_rf(regression_df, regression_features):
     assert "_error_features" in res.enriched_df.columns
     assert len(res.feature_importances) == len(regression_features)
     importances = [v for _, v in res.feature_importances]
-    # Importances normalize to ~1
-    assert sum(importances) == pytest.approx(1.0, rel=1e-3) if importances else True
+    if importances:
+        assert sum(importances) == pytest.approx(1.0, rel=1e-3)
 
 
-def test_classification_misclassification_error_rf(balanced_classification_df, classification_features):
+def test_classification_misclassification_error_rf(
+    balanced_classification_df, classification_features
+):
     df = compute_error_target(
         balanced_classification_df,
         "label",
@@ -36,8 +44,12 @@ def test_classification_misclassification_error_rf(balanced_classification_df, c
         min_error_prevalence=0.0,
     )
     res = train_error_rf(
-        df, classification_features, "classification", "misclassification",
-        n_trees=15, max_depth=4,
+        df,
+        classification_features,
+        "classification",
+        "misclassification",
+        n_trees=15,
+        max_depth=4,
     )
     assert isinstance(res.model, RandomForestClassificationModel)
     assert res.is_classifier
@@ -47,7 +59,9 @@ def test_classification_misclassification_error_rf(balanced_classification_df, c
         assert 0.0 <= r["_error_pred"] <= 1.0
 
 
-def test_probability_error_uses_regressor(balanced_classification_df, classification_features):
+def test_probability_error_uses_regressor(
+    balanced_classification_df, classification_features
+):
     df = compute_error_target(
         balanced_classification_df,
         "label",
@@ -56,11 +70,11 @@ def test_probability_error_uses_regressor(balanced_classification_df, classifica
         "probability_error",
     )
     res = train_error_rf(
-        df, classification_features, "classification", "probability_error",
-        n_trees=15, max_depth=4,
+        df,
+        classification_features,
+        "classification",
+        "probability_error",
+        n_trees=15,
+        max_depth=4,
     )
-    # probability_error is continuous => regressor, not classifier.
     assert isinstance(res.model, RandomForestRegressionModel)
-
-
-import pytest  # noqa: E402  (used by pytest.approx above)

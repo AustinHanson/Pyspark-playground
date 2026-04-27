@@ -1,4 +1,5 @@
 """Tests for leaf vector extraction and clustering."""
+
 from __future__ import annotations
 
 from error_shap_validator.error_rf import train_error_rf
@@ -14,8 +15,12 @@ def test_extract_leaf_vectors(regression_df, regression_features):
         regression_df, "label", "prediction", "regression", "absolute_residual"
     )
     res = train_error_rf(
-        df, regression_features, "regression", "absolute_residual",
-        n_trees=10, max_depth=3,
+        df,
+        regression_features,
+        "regression",
+        "absolute_residual",
+        n_trees=10,
+        max_depth=3,
     )
     out = extract_leaf_vectors(
         res.enriched_df, regression_features, res.model, out_col="_leaf_vector"
@@ -31,15 +36,21 @@ def test_cluster_leaf_vectors(regression_df, regression_features):
         regression_df, "label", "prediction", "regression", "absolute_residual"
     )
     res = train_error_rf(
-        df, regression_features, "regression", "absolute_residual",
-        n_trees=15, max_depth=4,
+        df,
+        regression_features,
+        "regression",
+        "absolute_residual",
+        n_trees=15,
+        max_depth=4,
     )
     out = extract_leaf_vectors(res.enriched_df, regression_features, res.model)
     clustered, model = cluster_leaf_vectors(
         out, "_leaf_vector", n_clusters=4, method="kmeans", seed=42
     )
     assert "_error_cluster" in clustered.columns
-    distinct = {int(r["_error_cluster"]) for r in clustered.select("_error_cluster").collect()}
+    distinct = {
+        int(r["_error_cluster"]) for r in clustered.select("_error_cluster").collect()
+    }
     assert distinct.issubset({0, 1, 2, 3})
     assert len(distinct) >= 1
 
@@ -49,8 +60,12 @@ def test_bisecting_kmeans(regression_df, regression_features):
         regression_df, "label", "prediction", "regression", "absolute_residual"
     )
     res = train_error_rf(
-        df, regression_features, "regression", "absolute_residual",
-        n_trees=10, max_depth=3,
+        df,
+        regression_features,
+        "regression",
+        "absolute_residual",
+        n_trees=10,
+        max_depth=3,
     )
     out = extract_leaf_vectors(res.enriched_df, regression_features, res.model)
     clustered, _ = cluster_leaf_vectors(

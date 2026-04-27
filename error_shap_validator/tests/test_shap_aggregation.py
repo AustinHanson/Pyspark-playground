@@ -1,4 +1,5 @@
 """Tests for SHAP aggregation."""
+
 from __future__ import annotations
 
 from error_shap_validator.error_rf import train_error_rf
@@ -15,8 +16,12 @@ from error_shap_validator.shap_strategy import SHAPStrategy
 
 
 def _prepare(df, features, model_type, error_metric, label_col="label"):
-    enriched = compute_error_target(df, label_col, "prediction", model_type, error_metric)
-    rf_res = train_error_rf(enriched, features, model_type, error_metric, n_trees=10, max_depth=3)
+    enriched = compute_error_target(
+        df, label_col, "prediction", model_type, error_metric
+    )
+    rf_res = train_error_rf(
+        enriched, features, model_type, error_metric, n_trees=10, max_depth=3
+    )
     leaves = extract_leaf_vectors(rf_res.enriched_df, features, rf_res.model)
     clustered, _ = cluster_leaf_vectors(leaves, "_leaf_vector", n_clusters=3, seed=42)
     strategy = SHAPStrategy(strategy="distributed_udf", background_size=60)
@@ -44,7 +49,7 @@ def test_aggregate_cluster_shap(balanced_classification_df, classification_featu
     )
     assert agg_df.count() >= 1
     assert stats
-    seen_clusters = {s.cluster_id for s in stats}
+    assert {s.cluster_id for s in stats}
     seen_features = {s.feature for s in stats}
     assert seen_features == set(classification_features)
     for s in stats:

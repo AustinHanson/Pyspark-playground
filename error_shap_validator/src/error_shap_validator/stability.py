@@ -1,30 +1,49 @@
 """Bootstrap stability analysis for error clusters.
 
-We measure stability as the average pairwise rate at which two observations
-end up in the same cluster across resampled refits. For fraud workloads
-naive bootstrapping at 0.5% positive rates produces some iterations with
-near-zero positives in some clusters — meaningless stability for the
-clusters that matter. The ``stratify_col`` argument re-samples positives and
-negatives independently so the class ratio is preserved in every iteration.
+We measure stability as the average pairwise rate at which two
+observations end up in the same cluster across resampled refits. For
+fraud workloads naive bootstrapping at 0.5% positive rates produces some
+iterations with near-zero positives in some clusters — meaningless
+stability for the clusters that matter. The ``stratify_col`` argument
+re-samples positives and negatives independently so the class ratio is
+preserved in every iteration.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from error_shap_validator.error_rf import train_error_rf
 from error_shap_validator.error_targets import compute_error_target
-from error_shap_validator.leaf_clustering import cluster_leaf_vectors, extract_leaf_vectors
+from error_shap_validator.leaf_clustering import (
+    cluster_leaf_vectors,
+    extract_leaf_vectors,
+)
 
 
 @dataclass
 class StabilityResult:
+    """Bootstrap-stability output.
+
+    Attributes
+    ----------
+    n_iterations : int
+        Number of bootstrap iterations executed.
+    mean_agreement : float
+        Average pairwise agreement rate.
+    rating : str
+        ``"HIGH"`` (>0.80), ``"MODERATE"`` (>0.60), or ``"LOW"``.
+    per_cluster_agreement : dict of int to float
+        Agreement rate broken out by reference cluster id.
+    """
+
     n_iterations: int
     mean_agreement: float
-    rating: str  # HIGH / MODERATE / LOW
+    rating: str
     per_cluster_agreement: Dict[int, float]
 
 
@@ -45,24 +64,47 @@ def run_stability_test(
     stratify_col: Optional[str] = None,
     uid_col: Optional[str] = None,
 ) -> StabilityResult:
-    """Bootstrap pairwise-agreement stability.
+    """Run bootstrap pairwise-agreement stability.
 
-    Args:
-        df: Source DataFrame with features, label, prediction.
-        n_iterations: Bootstrap iteration count.
-        sample_fraction: Subsample fraction per iteration (per stratum if
-            ``stratify_col`` is set).
-        stratify_col: When given, sample positive/negative classes
-            independently to preserve the class ratio in every iteration —
-            essential for fraud-imbalanced datasets.
-        uid_col: Optional row identifier used to align bootstrap iterations.
-            If absent we attach a deterministic monotonically-increasing id.
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        Source DataFrame with features, label, prediction.
+    feature_cols : sequence of str
+        Feature columns.
+    label_col, pred_col : str
+        Ground-truth and prediction column names.
+    model_type : str
+        Either ``"regression"`` or ``"classification"``.
+    error_metric : str
+        Metric from :mod:`error_shap_validator.error_targets`.
+    n_iterations : int, default 5
+        Bootstrap iteration count.
+    sample_fraction : float, default 0.7
+        Subsample fraction per iteration (per stratum if ``stratify_col``
+        is set).
+    n_clusters : int, default 5
+        Cluster count for each refit.
+    n_trees, max_depth : int
+        RF hyperparameters.
+    clustering_method : str, default "kmeans"
+        Clustering algorithm; ``"kmeans"`` or ``"bisecting"``.
+    seed : int, default 42
+        Random seed; offset by iteration index.
+    stratify_col : str, optional
+        When given, sample positive/negative classes independently to
+        preserve the class ratio in every iteration — essential for
+        fraud-imbalanced datasets.
+    uid_col : str, optional
+        Optional row identifier used to align bootstrap iterations. If
+        absent we attach a deterministic monotonically-increasing id.
 
-    Returns:
-        :py:class:`StabilityResult` with overall and per-cluster agreement
-        rates plus a HIGH/MODERATE/LOW rating.
+    Returns
+    -------
+    StabilityResult
+        Overall and per-cluster agreement rates plus a HIGH/MODERATE/LOW
+        rating.
     """
-    spark = df.sparkSession
     if uid_col is None:
         uid_col = "_stability_uid"
         df = df.withColumn(uid_col, F.monotonically_increasing_id())
@@ -70,9 +112,7 @@ def run_stability_test(
     assignments_per_iter: List[Dict[int, int]] = []
 
     for it in range(n_iterations):
-        sampled = _stratified_sample(
-            df, sample_fraction, stratify_col, seed + it
-        )
+        sampled = _stratified_sample(df, sample_fraction, stratify_col, seed + it)
         with_target = compute_error_target(
             sampled, label_col, pred_col, model_type, error_metric
         )
@@ -89,7 +129,11 @@ def run_stability_test(
             rf_result.enriched_df, list(feature_cols), rf_result.model
         )
         clustered, _ = cluster_leaf_vectors(
-            with_leaves, "_leaf_vector", n_clusters, clustering_method, seed + it
+            with_leaves,
+            "_leaf_vector",
+            n_clusters,
+            clustering_method,
+            seed + it,
         )
         assignments = {
             int(r[uid_col]): int(r["_error_cluster"])
@@ -119,6 +163,7 @@ def _stratified_sample(
     stratify_col: Optional[str],
     seed: int,
 ) -> DataFrame:
+    """Stratified or simple subsample for one bootstrap iteration."""
     if stratify_col is None:
         return df.sample(withReplacement=False, fraction=fraction, seed=seed)
     distinct_values = [r[0] for r in df.select(stratify_col).distinct().collect()]
@@ -127,8 +172,9 @@ def _stratified_sample(
 
 
 def _pairwise_agreement(
-    assignments_per_iter: List[Dict[int, int]]
+    assignments_per_iter: List[Dict[int, int]],
 ) -> Tuple[float, Dict[int, float]]:
+    """Compute overall and per-cluster pairwise agreement across iterations."""
     if len(assignments_per_iter) < 2:
         return 1.0, {}
 

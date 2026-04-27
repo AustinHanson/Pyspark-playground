@@ -5,12 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "error_shap_validator"
 version = "0.1.0"
-description = "Error-Aware Random Forest + SHAP MRM validation framework for PySpark / Databricks. Distributed, fraud-safe, no surrogate models."
+description = "Error-Aware Random Forest + SHAP model validation framework for PySpark / Databricks. Distributed, fraud-safe, no surrogate models."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
-authors = [{ name = "MRM Validation Team" }]
-keywords = ["pyspark", "mrm", "model-validation", "shap", "random-forest", "fraud", "model-risk-management"]
+authors = [{ name = "Model Validation Team" }]
+keywords = [
+    "pyspark",
+    "model-validation",
+    "shap",
+    "random-forest",
+    "fraud",
+    "error-analysis",
+]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -21,11 +28,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
-dependencies = [
-    "pyspark>=3.3",
-    "numpy>=1.21",
-    "pandas>=1.3",
-]
+dependencies = ["pyspark>=3.3", "numpy>=1.21", "pandas>=1.3"]
 
 [project.optional-dependencies]
 shap = ["shap>=0.41"]
@@ -36,6 +39,8 @@ dev = [
     "pyspark>=3.3",
     "numpy>=1.21",
     "pandas>=1.3",
+    "black>=24.0",
+    "ruff>=0.4",
 ]
 
 [project.urls]
@@ -49,3 +54,38 @@ where = ["src"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
+
+[tool.black]
+line-length = 88
+target-version = ["py39", "py310", "py311"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "D"]
+ignore = [
+    "D100",
+    "D104",
+    "D107",
+    "D203",
+    "D213",
+    "B008",
+    "E501",
+    "N803",
+    "N806",
+    "N812",
+    "UP006",
+    "UP007",
+    "UP035",
+    "UP045",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "N802", "N806"]
+"notebooks/*" = ["D", "E402", "F401", "F811", "F821", "B007", "I001"]

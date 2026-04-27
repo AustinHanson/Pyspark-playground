@@ -4,6 +4,7 @@ These tests exist to catch any regression that reintroduces sampling of the
 explained population, drops minority-class observations, or fails to surface
 concentrated false negatives.
 """
+
 from __future__ import annotations
 
 import math
@@ -80,8 +81,7 @@ def test_pandas_export_preserves_positives(fraud_df, fraud_report):
     pdf = fw.export_findings_to_pandas()
     # Distinct cluster ids in the export equal the unique cluster ids in the report.
     assert set(pdf["cluster_id"].unique()) == {f.cluster_id for f in report.findings}
-    pos_per_cluster = (
-        pdf.drop_duplicates("cluster_id")[["cluster_id", "positive_class_count"]]
-        .set_index("cluster_id")["positive_class_count"]
-    )
+    pos_per_cluster = pdf.drop_duplicates("cluster_id")[
+        ["cluster_id", "positive_class_count"]
+    ].set_index("cluster_id")["positive_class_count"]
     assert pos_per_cluster.sum() == fraud_df.filter(F.col("label") == 1).count()

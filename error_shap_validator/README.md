@@ -1,6 +1,6 @@
 # error_shap_validator
 
-A PySpark / Databricks-native MRM validation framework that combines an
+A PySpark / Databricks-native model validation framework that combines an
 Error-Aware Random Forest with full-population SHAP analysis to identify,
 diagnose, and recommend remediation for primary-model failure modes.
 
@@ -16,8 +16,8 @@ trained Random Forest.
 pip install error_shap_validator
 ```
 
-On Databricks, install SHAP into the cluster as well so the highest-fidelity
-backend can be selected automatically:
+On Databricks, install SHAP into the cluster as well so the
+highest-fidelity backend can be selected automatically:
 
 ```python
 %pip install error_shap_validator shap>=0.41
@@ -79,29 +79,30 @@ Fraud models operate at 0.1–2% positive rates. Sampling a cluster of 50,000
 transactions with 200 frauds down to 2,000 rows retains roughly 8 fraud
 cases. You cannot compute meaningful SHAP profiles on 8 positives, and the
 clusters that matter most — false negatives where the model missed actual
-fraud — contain the rarest observations in the rarest class. Sampling drops
-those first. A validation that samples away the tail gives the model a clean
-bill of health precisely where it is most dangerous.
+fraud — contain the rarest observations in the rarest class. Sampling
+drops those first. A validation that samples away the tail gives the model
+a clean bill of health precisely where it is most dangerous.
 
-The framework therefore **never samples the explained population**. SHAP is
-computed for every observation, all aggregations run as Spark ``groupBy``
-operations, and the only sampling permitted anywhere in the pipeline is the
-small background reference set (~300–500 rows) used as the SHAP baseline.
+The framework therefore **never samples the explained population**. SHAP
+is computed for every observation, all aggregations run as Spark
+``groupBy`` operations, and the only sampling permitted anywhere in the
+pipeline is the small background reference set (~300–500 rows) used as
+the SHAP baseline.
 
-## Why no sklearn surrogate
+## Why no scikit-learn surrogate
 
-Earlier approaches trained a local sklearn RF on a sampled subset as a
-SHAP-compatible proxy for the production Spark MLlib RF. This introduces a
-fidelity gap: you are explaining an approximation of the model, not the
-model itself. A model risk reviewer will rightly challenge whether a finding
-on the surrogate transfers to the actual model.
+Earlier approaches trained a local scikit-learn RF on a sampled subset as
+a SHAP-compatible proxy for the production Spark MLlib RF. This
+introduces a fidelity gap: you are explaining an approximation of the
+model, not the model itself. A reviewer will rightly challenge whether a
+finding on the surrogate transfers to the actual model.
 
 ``shap >= 0.41`` supports tree models directly via ``TreeExplainer``, and
 SynapseML provides fully-distributed SHAP for Spark MLlib. Both eliminate
 the surrogate. When neither dependency is available, the bundled
 ``distributed_udf`` backend computes interventional marginal-contribution
-SHAP using broadcast tree dictionaries — still against the actual model, no
-surrogate.
+SHAP using broadcast tree dictionaries — still against the actual model,
+no surrogate.
 
 ## Error metric selection
 
@@ -118,31 +119,32 @@ When using `misclassification` on rare-event data the framework raises a
 
 ## Interpretation guide
 
-* **Severity score** is a weighted combination of error ratio, cluster size,
-  bias severity, tail ratio, and (for classification) FN concentration. The
-  FN term carries the largest weight because a small cluster holding the
-  bulk of missed fraud is the single most dangerous failure mode.
+* **Severity score** is a weighted combination of error ratio, cluster
+  size, bias severity, tail ratio, and (for classification) FN
+  concentration. The FN term carries the largest weight because a small
+  cluster holding the bulk of missed fraud is the single most dangerous
+  failure mode.
 * **Mismatch score** = error-RF importance − primary-model reliance,
-  normalised. Positive values mean the error model leans on a feature more
-  than the primary model does — usually a sign the feature is
+  normalised. Positive values mean the error model leans on a feature
+  more than the primary model does — usually a sign the feature is
   under-weighted.
 * **Class-conditional SHAP divergence** flags features whose mean SHAP
   differs materially between actual-positive and actual-negative
   observations inside the same cluster. This often diagnoses feature
   encodings that the primary model collapses.
-* **Related clusters** share root-cause SHAP signatures (cosine similarity
-  ≥ 0.7). When several clusters are related, a single specification change
-  can resolve multiple zones at once.
-* **Stability rating**: HIGH (>0.80 mean agreement), MODERATE (>0.60), LOW.
-  Use `stratify_col=label_col` to keep the class ratio constant in every
-  bootstrap iteration when working with imbalanced data.
+* **Related clusters** share root-cause SHAP signatures (cosine
+  similarity ≥ 0.7). When several clusters are related, a single
+  specification change can resolve multiple zones at once.
+* **Stability rating**: HIGH (>0.80 mean agreement), MODERATE (>0.60),
+  LOW. Use `stratify_col=label_col` to keep the class ratio constant in
+  every bootstrap iteration when working with imbalanced data.
 
 ## Limitations
 
 * **Leaf-vector proxy.** The clustering step uses per-tree predicted leaf
   values rather than a proximity matrix. The proxy is faithful for
-  bounded-depth trees with many distinct leaf values; for binary-classifier
-  trees with two distinct leaf values it is weaker, so prefer
+  bounded-depth trees with many distinct leaf values; for binary
+  classifier trees with two distinct leaf values it is weaker, so prefer
   `probability_error` over `misclassification` when clustering classifier
   errors.
 * **Background-sample sensitivity.** SHAP values depend on the reference
@@ -171,6 +173,17 @@ When using `misclassification` on rare-event data the framework raises a
 | `reporting.py`       | Console + pandas export                              |
 | `models.py`          | Dataclasses for findings and reports                 |
 
+## Code style
+
+The package targets Black (line length 88) and Ruff for linting; the
+public source uses NumPy-style docstrings throughout. Run them with:
+
+```bash
+pip install -e .[dev]
+black src tests
+ruff check src tests
+```
+
 ## Running the tests
 
 ```bash
@@ -178,8 +191,8 @@ pip install -e .[dev]
 pytest tests
 ```
 
-The full suite spins up a local SparkSession (`local[2]`) and runs in well
-under a minute on a laptop.
+The full suite spins up a local SparkSession (`local[2]`) and runs in
+well under a minute on a laptop.
 
 ## License
 

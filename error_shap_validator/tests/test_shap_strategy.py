@@ -1,4 +1,5 @@
 """Tests for SHAP backend selection and full-population SHAP computation."""
+
 from __future__ import annotations
 
 import pytest
@@ -27,8 +28,12 @@ def test_distributed_udf_full_population(regression_df, regression_features):
         regression_df, "label", "prediction", "regression", "absolute_residual"
     )
     res = train_error_rf(
-        df, regression_features, "regression", "absolute_residual",
-        n_trees=10, max_depth=3,
+        df,
+        regression_features,
+        "regression",
+        "absolute_residual",
+        n_trees=10,
+        max_depth=3,
     )
     strategy = SHAPStrategy(strategy="distributed_udf", background_size=80)
     assert strategy.resolved_backend == "distributed_udf"
@@ -39,7 +44,9 @@ def test_distributed_udf_full_population(regression_df, regression_features):
     assert len(sample) == len(regression_features)
 
 
-def test_shap_values_array_length_matches_features(balanced_classification_df, classification_features):
+def test_shap_values_array_length_matches_features(
+    balanced_classification_df, classification_features
+):
     df = compute_error_target(
         balanced_classification_df,
         "label",
@@ -48,11 +55,17 @@ def test_shap_values_array_length_matches_features(balanced_classification_df, c
         "probability_error",
     )
     res = train_error_rf(
-        df, classification_features, "classification", "probability_error",
-        n_trees=10, max_depth=3,
+        df,
+        classification_features,
+        "classification",
+        "probability_error",
+        n_trees=10,
+        max_depth=3,
     )
     strategy = SHAPStrategy(strategy="distributed_udf", background_size=80)
-    out = strategy.compute_shap_values(res.enriched_df, classification_features, res.model)
+    out = strategy.compute_shap_values(
+        res.enriched_df, classification_features, res.model
+    )
     sample = out.select(SHAP_VALUES_COL).take(3)
     for row in sample:
         assert len(row[SHAP_VALUES_COL]) == len(classification_features)

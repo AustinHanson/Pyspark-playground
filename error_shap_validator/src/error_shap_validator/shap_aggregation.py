@@ -1,15 +1,17 @@
-"""Per-cluster SHAP statistics — pure Spark, no pandas collection.
+"""Per-cluster SHAP statistics computed entirely in Spark.
 
-Once :py:mod:`shap_strategy` has attached a ``_shap_values`` array column to
-the DataFrame, we explode that array into per-feature scalar columns and run
-all aggregation through ``groupBy``. This is what makes the framework
-fraud-safe: every minority-class observation is preserved in the cluster's
-SHAP profile because the aggregation is exact, not subsampled.
+Once :py:mod:`error_shap_validator.shap_strategy` has attached a
+``_shap_values`` array column, we explode that array into per-feature
+scalar columns and run all aggregation through ``groupBy``. This is what
+makes the framework fraud-safe: every minority-class observation is
+preserved in the cluster's SHAP profile because the aggregation is exact,
+not subsampled.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Tuple
+from typing import List, Sequence, Tuple
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -20,7 +22,28 @@ from error_shap_validator.shap_strategy import SHAP_VALUES_COL
 
 @dataclass
 class ClusterSHAPStats:
-    """SHAP statistics for one (cluster, feature) pair."""
+    """SHAP statistics for one ``(cluster, feature)`` pair.
+
+    Attributes
+    ----------
+    cluster_id : int
+        Cluster identifier.
+    feature : str
+        Feature name.
+    mean_shap, std_shap, mean_abs_shap : float
+        Distribution statistics across the cluster.
+    pct_positive : float
+        Share of observations whose SHAP value is positive.
+    shap_residual_cov : float
+        Centred covariance between SHAP value and signed residual.
+    shap_pos_class, shap_neg_class : float
+        Mean SHAP conditioned on actual class (NaN if a class is absent).
+    class_divergence : float
+        ``|shap_pos_class - shap_neg_class|`` (zero when undefined).
+    bias_contribution : float
+        Pearson correlation between SHAP and signed residual, clamped to
+        ``[-1, 1]``.
+    """
 
     cluster_id: int
     feature: str
@@ -38,10 +61,21 @@ class ClusterSHAPStats:
 def explode_shap_columns(
     df: DataFrame, feature_cols: Sequence[str], shap_col: str = SHAP_VALUES_COL
 ) -> DataFrame:
-    """Add ``_shap_<feature>`` columns by indexing into the array.
+    """Add ``_shap_<feature>`` columns by indexing into the SHAP array.
 
-    Indexing assumes ``feature_cols`` lists features in exactly the order used
-    when SHAP values were computed.
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame with a SHAP array column.
+    feature_cols : sequence of str
+        Features in the order used when SHAP values were computed.
+    shap_col : str, default :data:`SHAP_VALUES_COL`
+        Name of the array column to explode.
+
+    Returns
+    -------
+    pyspark.sql.DataFrame
+        DataFrame with one ``_shap_<feature>`` column per feature.
     """
     out = df
     for i, feat in enumerate(feature_cols):
@@ -53,6 +87,7 @@ def explode_shap_columns(
 
 
 def _shap_col_name(feature: str) -> str:
+    """Return the conventional name of the per-feature SHAP scalar column."""
     return f"_shap_{feature}"
 
 
@@ -66,18 +101,32 @@ def aggregate_cluster_shap(
     """Compute the full per-cluster, per-feature SHAP statistics table.
 
     The DataFrame must already have ``_shap_<feature>`` columns attached
-    (i.e. ``explode_shap_columns`` has been called).
+    (i.e. :func:`explode_shap_columns` has been called).
 
-    Returns:
-        A tuple of:
-            * the aggregated Spark DataFrame (one row per cluster, columns
-              named ``mean_shap__<feat>``, ``std_shap__<feat>``, etc.).
-            * a flat list of :py:class:`ClusterSHAPStats` (one per
-              cluster/feature pair) for downstream consumers that prefer
-              tabular Python objects.
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame with exploded SHAP scalar columns.
+    feature_cols : sequence of str
+        Feature names matching the exploded columns.
+    cluster_col : str, default "_error_cluster"
+        Cluster id column.
+    label_col : str, default "label"
+        Ground-truth label column. Used for class-conditional aggregations.
+    residual_col : str, default "_signed_residual"
+        Signed-residual column from
+        :func:`~error_shap_validator.error_targets.compute_error_target`.
+
+    Returns
+    -------
+    tuple
+        ``(aggregated_spark_df, stats_list)``. The Spark DataFrame has one
+        row per cluster with columns named ``mean_shap__<feat>``,
+        ``std_shap__<feat>``, etc. The stats list is a flat sequence of
+        :class:`ClusterSHAPStats` for downstream consumers that prefer
+        Python objects.
     """
     aggs: List = []
-    # Per-feature aggregations — run them all at once in one Spark stage.
     for feat in feature_cols:
         s = F.col(_shap_col_name(feat))
         aggs.extend(
@@ -114,12 +163,9 @@ def aggregate_cluster_shap(
             shap_neg_f = float(shap_neg) if shap_neg is not None else float("nan")
             divergence = (
                 abs(shap_pos_f - shap_neg_f)
-                if not (
-                    _is_nan(shap_pos_f) or _is_nan(shap_neg_f)
-                )
+                if not (_is_nan(shap_pos_f) or _is_nan(shap_neg_f))
                 else 0.0
             )
-            # cov term decomposes as E[shap*resid] - mean_shap * mean_resid
             adjusted_cov = cov - mean_shap * mean_resid
             denom = std_shap * std_resid
             corr = adjusted_cov / denom if denom > 1e-12 else 0.0
@@ -143,4 +189,5 @@ def aggregate_cluster_shap(
 
 
 def _is_nan(x: float) -> bool:
-    return x != x  # NaN-only check
+    """Return True when ``x`` is NaN."""
+    return x != x

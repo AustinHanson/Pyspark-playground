@@ -1,9 +1,9 @@
 """Cluster profiling, feature diagnostics, and cross-cluster similarity."""
+
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence, Tuple
-
 import math
+from typing import Dict, List, Optional, Sequence
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -25,8 +25,32 @@ def build_cluster_profiles(
 ) -> List[ClusterProfile]:
     """Compute per-cluster profile rows.
 
-    The aggregation runs entirely in Spark; only the final small per-cluster
-    row set is collected.
+    The aggregation runs entirely in Spark; only the final small
+    per-cluster row set is collected.
+
+    Parameters
+    ----------
+    df : pyspark.sql.DataFrame
+        DataFrame with cluster ids attached.
+    label_col : str
+        Ground-truth column name.
+    pred_col : str
+        Primary-model prediction column.
+    model_type : str
+        Either ``"regression"`` or ``"classification"``.
+    classification_threshold : float, default 0.5
+        Threshold for converting probabilities to hard labels.
+    cluster_col : str, default "_error_cluster"
+        Cluster id column.
+    error_col : str, default "_error_target"
+        Error target column produced by ``compute_error_target``.
+    residual_col : str, default "_signed_residual"
+        Signed residual column.
+
+    Returns
+    -------
+    list of ClusterProfile
+        Profile per cluster, sorted by ``cluster_id`` ascending.
     """
     is_classification = model_type == "classification"
 
@@ -53,22 +77,25 @@ def build_cluster_profiles(
             [
                 F.sum(F.when(label == 1.0, 1.0).otherwise(0.0)).alias("positive_count"),
                 F.mean(F.when(label == 1.0, 1.0).otherwise(0.0)).alias("positive_rate"),
-                F.sum(F.when((hard == 1.0) & (label == 1.0), 1.0).otherwise(0.0)).alias("tp"),
-                F.sum(F.when((hard == 1.0) & (label == 0.0), 1.0).otherwise(0.0)).alias("fp"),
-                F.sum(F.when((hard == 0.0) & (label == 1.0), 1.0).otherwise(0.0)).alias("fn"),
-                F.sum(F.when((hard == 0.0) & (label == 0.0), 1.0).otherwise(0.0)).alias("tn"),
+                F.sum(F.when((hard == 1.0) & (label == 1.0), 1.0).otherwise(0.0)).alias(
+                    "tp"
+                ),
+                F.sum(F.when((hard == 1.0) & (label == 0.0), 1.0).otherwise(0.0)).alias(
+                    "fp"
+                ),
+                F.sum(F.when((hard == 0.0) & (label == 1.0), 1.0).otherwise(0.0)).alias(
+                    "fn"
+                ),
+                F.sum(F.when((hard == 0.0) & (label == 0.0), 1.0).otherwise(0.0)).alias(
+                    "tn"
+                ),
             ]
         )
 
     rows = df.groupBy(cl).agg(*aggs).collect()
 
     total = sum(int(r["n_obs"]) for r in rows)
-    total_fn = (
-        sum(int(r["fn"]) for r in rows) if is_classification else 0
-    )
-    total_fp = (
-        sum(int(r["fp"]) for r in rows) if is_classification else 0
-    )
+    total_fn = sum(int(r["fn"]) for r in rows) if is_classification else 0
 
     profiles: List[ClusterProfile] = []
     for r in rows:
@@ -114,12 +141,25 @@ def build_feature_diagnostics(
     primary_reliance: Optional[Dict[str, float]] = None,
     feature_cols: Optional[Sequence[str]] = None,
 ) -> Dict[int, List[FeatureDiagnostic]]:
-    """Assemble per-cluster :py:class:`FeatureDiagnostic` lists.
+    """Assemble per-cluster :class:`FeatureDiagnostic` lists.
 
-    ``primary_reliance`` is a 0..1 normalised proxy for the primary model's
-    use of each feature. If absent, we fall back to the global mean |SHAP|
-    for that feature, normalised across features. ``feature_cols`` controls
-    output ordering when supplied.
+    Parameters
+    ----------
+    cluster_stats : list of ClusterSHAPStats
+        Output of :func:`shap_aggregation.aggregate_cluster_shap`.
+    error_rf_importances : dict of str to float
+        Feature importances from the trained error RF.
+    primary_reliance : dict of str to float, optional
+        Normalised proxy in ``[0, 1]`` for the primary model's use of each
+        feature. If absent we fall back to global mean ``|SHAP|`` across
+        all clusters.
+    feature_cols : sequence of str, optional
+        Output ordering. If absent the order is non-deterministic.
+
+    Returns
+    -------
+    dict of int to list of FeatureDiagnostic
+        Diagnostics grouped by cluster id.
     """
     by_cluster: Dict[int, List[ClusterSHAPStats]] = {}
     for s in cluster_stats:
@@ -133,7 +173,6 @@ def build_feature_diagnostics(
 
     out: Dict[int, List[FeatureDiagnostic]] = {}
     for cid, items in by_cluster.items():
-        # Per-cluster percentiles for thresholding.
         abs_vals = sorted(s.mean_abs_shap for s in items)
         div_vals = sorted(s.class_divergence for s in items)
         p75_abs = _percentile(abs_vals, 0.75)
@@ -147,9 +186,7 @@ def build_feature_diagnostics(
             direction = (
                 "positive"
                 if s.pct_positive > 0.7
-                else "negative"
-                if s.pct_positive < 0.3
-                else "mixed"
+                else "negative" if s.pct_positive < 0.3 else "mixed"
             )
             problematic = (
                 (erf_imp > 0.05 and abs(s.bias_contribution) > 0.3)
@@ -160,8 +197,8 @@ def build_feature_diagnostics(
             diagnosis_parts: List[str] = []
             if mismatch > 0.1:
                 diagnosis_parts.append(
-                    "error model uses this feature more than the primary model — "
-                    "likely under-weighted"
+                    "error model uses this feature more than the primary model"
+                    " — likely under-weighted"
                 )
             if abs(s.bias_contribution) > 0.3 and erf_imp > 0.05:
                 sign = "positive" if s.bias_contribution > 0 else "negative"
@@ -204,8 +241,10 @@ def build_feature_diagnostics(
     return out
 
 
-def _approximate_primary_reliance(stats: List[ClusterSHAPStats]) -> Dict[str, float]:
-    """Fallback primary reliance proxy: global mean |SHAP| per feature."""
+def _approximate_primary_reliance(
+    stats: List[ClusterSHAPStats],
+) -> Dict[str, float]:
+    """Fallback primary reliance proxy: global mean ``|SHAP|`` per feature."""
     totals: Dict[str, float] = {}
     counts: Dict[str, int] = {}
     for s in stats:
@@ -215,6 +254,7 @@ def _approximate_primary_reliance(stats: List[ClusterSHAPStats]) -> Dict[str, fl
 
 
 def _normalise_dict(d: Dict[str, float]) -> Dict[str, float]:
+    """Return ``d`` rescaled so that the sum of absolute values is 1."""
     total = sum(abs(v) for v in d.values())
     if total <= 1e-12:
         return {k: 0.0 for k in d}
@@ -222,6 +262,7 @@ def _normalise_dict(d: Dict[str, float]) -> Dict[str, float]:
 
 
 def _percentile(sorted_vals: List[float], q: float) -> float:
+    """Return the ``q``-percentile of an already-sorted list."""
     if not sorted_vals:
         return 0.0
     idx = int(round(q * (len(sorted_vals) - 1)))
@@ -232,11 +273,19 @@ def cross_cluster_similarity(
     diagnostics: Dict[int, List[FeatureDiagnostic]],
     threshold: float = 0.7,
 ) -> Dict[int, List[int]]:
-    """Cosine similarity between each cluster's mean-SHAP vector.
+    """Compute cosine similarity between mean-SHAP vectors of each cluster.
 
-    Returns a mapping ``cluster_id -> [related_cluster_ids]`` listing every
-    other cluster whose mean-SHAP vector has cosine similarity above
-    ``threshold``. Symmetric by construction.
+    Parameters
+    ----------
+    diagnostics : dict of int to list of FeatureDiagnostic
+        Output of :func:`build_feature_diagnostics`.
+    threshold : float, default 0.7
+        Minimum cosine similarity to consider two clusters related.
+
+    Returns
+    -------
+    dict of int to list of int
+        ``cluster_id -> [related_cluster_ids]``. Symmetric by construction.
     """
     cluster_ids = sorted(diagnostics.keys())
     if not cluster_ids:
@@ -244,7 +293,10 @@ def cross_cluster_similarity(
     feature_names = [d.feature_name for d in diagnostics[cluster_ids[0]]]
     vectors = {
         cid: [
-            next((d.mean_shap for d in diagnostics[cid] if d.feature_name == f), 0.0)
+            next(
+                (d.mean_shap for d in diagnostics[cid] if d.feature_name == f),
+                0.0,
+            )
             for f in feature_names
         ]
         for cid in cluster_ids
@@ -261,6 +313,7 @@ def cross_cluster_similarity(
 
 
 def _cosine(a: List[float], b: List[float]) -> float:
+    """Cosine similarity between two equal-length vectors."""
     num = sum(x * y for x, y in zip(a, b))
     da = math.sqrt(sum(x * x for x in a))
     db = math.sqrt(sum(y * y for y in b))
